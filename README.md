@@ -67,7 +67,7 @@
 - 私有服务 / 写 / 通知 UUID 与上面一致（可用 LightBlue、nRF Connect 比对）。
 - `*APP#version#` 返回 `*DEV#version#<sw>#<hw>#`；`battery`、`authsn`、`mem`、`getlist` 有 `*DEV#...` 回复。
 - `*APP#record#1#0#0#` 能产生 `*DEV#stream#` 包，且是 80 字节 Opus。
-- 文件传输走 `flist` / `listreq` + `opusfile` / `filect`，或者卡片 Wi-Fi AP（默认 SSID `AINote`、密码 `88888888`，以 Ability 位为准）。
+- 文件传输走 `flist` / `listreq` + `opusfile` / `filect`，或者卡片 Wi-Fi AP（SSID / 密码由 BLE 响应提供，以 Ability 位为准）。
 
 如果 UUID 不对，说明不是 RDX 族（例如 CB08/SoniCloud、ReAI 是另外的协议），工具大概率不兼容；UUID 对但无回复，先检查 notify 订阅、write-without-response、MTU，再考虑 appkey 鉴权（不要暴力试 key）。卡住时可以试 `*APP#custom#rdxclose#1#` 释放 RDX 会话。
 
