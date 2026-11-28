@@ -1252,6 +1252,17 @@ class Handler(BaseHTTPRequestHandler):
                 if not isinstance(items, list):
                     raise RuntimeError("文件列表不正确")
                 exported = CONTROLLER.export_card_files(items)
+                if body.get("cicada", True):
+                    wavs = [
+                        item["wav"] for item in exported if item.get("wav")
+                    ]
+                    for wav in wavs:
+                        try:
+                            subprocess.run(
+                                ["open", "-a", "Cicada", wav], check=False
+                            )
+                        except Exception as exc:  # noqa: BLE001
+                            CONTROLLER._log(f"打开知了失败：{exc}")
                 self._json({"ok": True, "exported": exported})
             elif path == "/api/open-folder":
                 RECORDINGS.mkdir(parents=True, exist_ok=True)
@@ -1403,7 +1414,7 @@ INDEX_HTML = r"""<!doctype html>
           <div class="stat"><b id="levelDb">—</b><span>电平 dBFS</span></div>
         </div>
         <div class="toggles">
-          <label class="toggle"><input type="checkbox" id="cicadaToggle" checked> 录完自动交给知了</label>
+          <label class="toggle"><input type="checkbox" id="cicadaToggle" checked> 自动交给知了</label>
           <label class="toggle"><input type="checkbox" id="virtualToggle"> 实时虚拟麦克风（BlackHole 2ch）</label>
         </div>
         <p class="hint" id="virtualHint">实时模式下，在知了选择麦克风 <b>BlackHole 2ch</b>，即可边录边转写。</p>
@@ -1753,11 +1764,12 @@ $('#cardExportAudio').addEventListener('click', async () => {
   const files = checks.map(c => ({
     sn: Number(c.dataset.sn), name: c.dataset.name, size: Number(c.dataset.size)
   }));
+  const toCicada = $('#cicadaToggle').checked;
   $('#cardExportAudio').disabled = true;
   $('#cardSelected').textContent = '正在导出…（Wi-Fi 已切到录音卡）';
   try {
-    const data = await api('/api/card/export', {files});
-    toast(`已导出 ${(data.exported || []).length} 个音频`);
+    const data = await api('/api/card/export', {files, cicada: toCicada});
+    toast(`已导出 ${(data.exported || []).length} 个音频${toCicada ? '，已交给知了' : ''}`);
     loadRecordings();
   } catch (e) { toast(e.message, true); }
   finally { updateCardSelection(); }

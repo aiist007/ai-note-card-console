@@ -25,6 +25,10 @@ start with `note-` or `card-`.
 Cicada imports the WAV, transcribes and summarizes it, and exports Markdown
 according to its own export settings.
 
+The **自动交给知了** toggle also applies to card exports. After the card AP is
+off and the Mac's Wi-Fi is restored, the console opens each exported WAV with
+`open -a Cicada`, so the import and transcription start automatically.
+
 ## Live microphone bridge
 
 - Install [BlackHole 2ch](https://existential.audio/blackhole/).

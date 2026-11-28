@@ -33,8 +33,21 @@ Tested on the generic **AI Note** recording card family:
 - Audio: 80-byte Opus packets, 48 kHz, 2 ch, 20 ms, ~32 kbps live stream
 - On-card files: raw Opus `.raw` files, downloadable over the card's Wi-Fi AP
 
-The same hardware is sold under different brands. This project deliberately
-uses the generic `AI Note` name and does not depend on a vendor app.
+Reported by the device (test unit):
+
+- Radio: MediaTek **MT6631** Wi-Fi/BT combo (from the paired phone's Bluetooth
+  stack); BLE LE; 2.4 GHz Wi-Fi AP for file transfer
+- Storage: `61,076,480` reported units; likely KiB, i.e. 64 GB-class. The test
+  unit was nearly full.
+- Battery: rechargeable; reports 70–80%; capacity is not exposed by the protocol
+- Microphone: 48 kHz stereo Opus stream; low gain observed; mic count is not
+  exposed by the protocol
+- Main SoC / RAM: not exposed by the protocol; a teardown is required
+- Firmware `1.6.1` / SDK `0.3.0`
+
+The same hardware family is sold under different brands. This project
+deliberately uses the generic `AI Note` name and does not depend on a vendor
+app.
 
 ## Requirements
 
@@ -96,6 +109,10 @@ disappears, wait for the AP to time out or power-cycle the card.
   folder.
 - In the recordings list, click **知了** to open a WAV in Cicada; Cicada imports,
   transcribes, summarizes, and exports Markdown.
+- **Automatic import after card export:** the **自动交给知了** toggle also
+  applies to card exports. Once the card AP is off and the Mac's Wi-Fi is
+  restored, the console runs `open -a Cicada <exported.wav>` for each selected
+  file; Cicada imports, transcribes, summarizes, and exports Markdown.
 - For live transcription, tick **实时虚拟麦克风** in the console, then choose
   `BlackHole 2ch` as the microphone in Cicada. The card's BLE live stream is
   limited to roughly 20 seconds, so for meetings record on the card itself and
