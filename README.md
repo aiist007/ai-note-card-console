@@ -43,29 +43,35 @@
 - 卡上 `.raw` 文件、Wi-Fi AP、`filect` 下载、删除已验证。
 - 同一硬件家族会以不同品牌销售；这个白牌型号没有公开规格书或拆解资料。
 
-协议**不暴露**：主控 SoC、RAM、Flash 型号、麦克风数量、电池容量（mAh）、蓝牙版本 / PHY。`*APP#mem#` 返回两个原始整数，单位和含义没有文档、也未确认，不要拿它判断剩余空间。
+协议**不暴露**：主控 SoC、RAM、Flash 型号、麦克风数量、电池容量（mAh）、蓝牙版本 / PHY。公开协议表把 `*APP#mem#` 描述为 `<free>#<total>#`，但单位未确认；不要拿它判断剩余空间。
 
 卡片固件把单次 BLE 会话限制在约 20 秒。厂商手机 App 也是“分段录音 + 合并分段”；长录音本来就该在卡片上完成。
 
 ### 与其他型号的兼容性
 
-只实测过一台：广播名 `AI Note <后缀>`，固件 `1.6.1` / SDK `0.3.0`。`AI Note` 名称和 NvEasy BLE SDK 说明它们可能是同一个 OEM 家族，但白牌品牌可以改固件、GATT UUID、鉴权、音频封装和文件传输命令。外观相同不代表协议相同。
+只实测过一台：广播名 `AI Note <后缀>`，固件 `1.6.1` / SDK `0.3.0`。
+
+公开资料（一位固件工程师的工作日志，含厂商协议表、抓包和单变量实验，**不是官方文档**）显示，这套协议属于 **RDX 协议族**，上层框架叫 TideX / 潮汐；`NvEasy` 不是 SDK 或品牌名，而是广播里的 6 字节厂商 Id mark 示例。同一份协议被多个品牌 / 形态共用，公开记录里能看到 Notta、Raycon、TingNao、NingQu 等 20+ 品牌配置。
+
+关键点：Id mark 白名单在 **App 侧**（扫描过滤），不在设备侧。因此按 GATT UUID 直连、不按名字 / Id mark 过滤的本地工具，在同族跨品牌时反而比官方 App 更容易连上。真正的设备侧门槛是 `appkey` 鉴权和绑定状态。
 
 换另一张卡之前，先运行：
 
 ```bash
-.venv/bin/python note_card_client.py --info --name "AI Note"
+.venv/bin/python note_card_client.py --info --name "<卡片广播名>"
 ```
 
-并检查：
+`--name` 是前缀匹配；不是 `AI Note` 的 RDX 卡（例如 Notta Memo）要传它自己的广播名。然后检查：
 
-- BLE 广播名以 `AI Note` 开头；
-- 私有服务 / 写 / 通知 UUID 与上面一致（可用 LightBlue、nRF Connect 等 BLE 扫描工具比对）；
-- `*APP#version#`、`battery`、`mem`、`getlist` 都能返回 `*DEV#...`；
-- `*APP#record#1#0#0#` 能产生 `*DEV#stream#` 包，且是 80 字节 Opus；
-- 卡片 Wi-Fi AP 是 `192.168.4.1:9527`，`filecmd#1` / `filect` 可用。
+- 广播 Manufacturer Data 里有 RDX 结构（`16 FF` / `1A FF` / `1B FF`），录音卡 PID 为 `602`；记下 Id mark、Ver、Ability。
+- 私有服务 / 写 / 通知 UUID 与上面一致（可用 LightBlue、nRF Connect 比对）。
+- `*APP#version#` 返回 `*DEV#version#<sw>#<hw>#`；`battery`、`authsn`、`mem`、`getlist` 有 `*DEV#...` 回复。
+- `*APP#record#1#0#0#` 能产生 `*DEV#stream#` 包，且是 80 字节 Opus。
+- 文件传输走 `flist` / `listreq` + `opusfile` / `filect`，或者卡片 Wi-Fi AP（默认 SSID `AINote`、密码 `88888888`，以 Ability 位为准）。
 
-任何一层不匹配，就需要给控制台加 device profile；它不是所有白牌录音卡的通用工具。
+如果 UUID 不对，说明不是 RDX 族（例如 CB08/SoniCloud、ReAI 是另外的协议），工具大概率不兼容；UUID 对但无回复，先检查 notify 订阅、write-without-response、MTU，再考虑 appkey 鉴权（不要暴力试 key）。卡住时可以试 `*APP#custom#rdxclose#1#` 释放 RDX 会话。
+
+公开来源：[HK-bruc1/Work-Report](https://github.com/HK-bruc1/Work-Report)（第三方工作日志，非官方文档；没有官方兼容列表）。
 
 ## 环境要求
 
@@ -138,7 +144,7 @@ $(defaults read com.wquguru.cicada exportFolder)            # 知了 Markdown
 - 卡片不是 USB 大容量存储，也不是 CoreAudio 输入设备；Finder 看不到它，所有访问都通过 BLE 和卡片 Wi-Fi AP。
 - 卡片麦克风增益偏低；录音时尽量靠近卡片，转写效果会更好。
 - 删除卡上文件后，`mem` 原始读数可能不会立即变化；不要拿它判断剩余空间。
-- **不要发送 `*APP#format#`、`*APP#ota#`、`*APP#upgrade#`。** 本项目没有实现这些命令，误发可能导致卡片变砖。
+- **不要发送 `*APP#format#`、`*APP#default#`、`*APP#ota#`、`*APP#upgrade#`、`*APP#bound#` / `*APP#unbound#`。** 本项目没有实现这些命令，误发可能导致卡片变砖或解绑。
 
 ## 排障
 
