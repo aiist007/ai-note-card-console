@@ -56,8 +56,8 @@ from note_card_client import (
 ROOT = Path(__file__).resolve().parent
 
 
-def _resolve_recordings_dir() -> Path:
-    """Keep card audio next to Cicada's notes, in its export folder."""
+def _resolve_cicada_dir() -> Path | None:
+    """Cicada's export folder: Markdown notes stay here."""
     try:
         proc = subprocess.run(
             ["defaults", "read", "com.wquguru.cicada", "exportFolder"],
@@ -70,16 +70,21 @@ def _resolve_recordings_dir() -> Path:
             return Path(value).expanduser()
     except Exception:  # noqa: BLE001
         pass
-    return ROOT / "recordings"
+    return None
 
 
-RECORDINGS = _resolve_recordings_dir()
+CICADA_DIR = _resolve_cicada_dir()
+RECORDINGS = (
+    CICADA_DIR / "录音文件" if CICADA_DIR else ROOT / "recordings"
+)
 
 
 def _migrate_recordings() -> None:
     candidates = [
         ROOT / "recordings",
     ]
+    if CICADA_DIR is not None:
+        candidates.append(CICADA_DIR)
     RECORDINGS.mkdir(parents=True, exist_ok=True)
     for old in candidates:
         if old == RECORDINGS or not old.is_dir():
@@ -307,6 +312,7 @@ class CardController:
 
         self.lock = threading.Lock()
         self.connect_lock = threading.Lock()
+        self.card_lock = threading.Lock()
         self.client: BleakClient | None = None
         self.decoder = opuslib.Decoder(48000, OPUS_CHANNELS)
         self.bridge = AudioBridge()
@@ -342,7 +348,6 @@ class CardController:
             "last_stem": None,
             "last_opus": None,
             "last_wav": None,
-            "auto_cicada": True,
             "card_files_error": None,
         }
 
@@ -357,6 +362,14 @@ class CardController:
     def _run(self, coro, timeout: float = 40.0):
         future = asyncio.run_coroutine_threadsafe(coro, self.loop)
         return future.result(timeout)
+
+    def _run_card(self, coro, timeout: float = 45.0):
+        if not self.card_lock.acquire(blocking=False):
+            raise RuntimeError("正在处理上一个卡上操作，请稍候")
+        try:
+            return self._run(coro, timeout)
+        finally:
+            self.card_lock.release()
 
     # -- connection ---------------------------------------------------------
 
@@ -469,7 +482,7 @@ class CardController:
 
     def _save_partial(self, frames: list[bytes]) -> None:
         try:
-            result = self._save_recording(frames, auto_cicada=False)
+            result = self._save_recording(frames)
             with self.lock:
                 self.state.update(result)
         except Exception as exc:  # noqa: BLE001
@@ -568,10 +581,10 @@ class CardController:
 
     # -- recording ----------------------------------------------------------
 
-    def start_record(self, virtual: bool = False, cicada: bool = True) -> dict:
-        return self._run(self._start_record(virtual, cicada))
+    def start_record(self, virtual: bool = False) -> dict:
+        return self._run(self._start_record(virtual))
 
-    async def _start_record(self, virtual: bool, cicada: bool) -> dict:
+    async def _start_record(self, virtual: bool) -> dict:
         if not self.client or not self.client.is_connected:
             with self.lock:
                 self.state["connected"] = False
@@ -585,8 +598,6 @@ class CardController:
                 self.bridge.start()
             except Exception as exc:  # noqa: BLE001
                 raise RuntimeError(str(exc)) from exc
-            # Live mode: Cicada is already listening through BlackHole.
-            cicada = False
         with self.lock:
             self.frames = []
             self._rate_window.clear()
@@ -600,7 +611,6 @@ class CardController:
                 level_db=None,
                 mode="virtual" if virtual else "file",
                 virtual=virtual,
-                auto_cicada=cicada,
                 bridge_error=None,
                 last_stem=None,
                 last_opus=None,
@@ -618,8 +628,6 @@ class CardController:
             return self.status()
         with self.lock:
             self.state["recording"] = False
-            virtual = bool(self.state["virtual"])
-            auto_cicada = bool(self.state["auto_cicada"])
         try:
             if self.client and self.client.is_connected:
                 await self.client.write_gatt_char(WRITE, STOP_RECORD, response=False)
@@ -634,12 +642,12 @@ class CardController:
         if not packets:
             self._log("没有收到音频包")
             return self.status()
-        result = await asyncio.to_thread(self._save_recording, packets, auto_cicada)
+        result = await asyncio.to_thread(self._save_recording, packets)
         with self.lock:
             self.state.update(result)
         return self.status()
 
-    def _save_recording(self, packets: list[bytes], auto_cicada: bool) -> dict:
+    def _save_recording(self, packets: list[bytes]) -> dict:
         RECORDINGS.mkdir(parents=True, exist_ok=True)
         stem = datetime.now().strftime("note-%Y%m%d-%H%M%S")
         opus_path = RECORDINGS / f"{stem}.opus"
@@ -663,18 +671,12 @@ class CardController:
             self._log(f"已转换 {wav_path.name}")
         except Exception as exc:  # noqa: BLE001
             self._log(f"WAV 转换失败：{exc}")
-        if auto_cicada and result["last_wav"]:
-            try:
-                subprocess.run(["open", "-a", "Cicada", result["last_wav"]], check=True)
-                self._log("已交给知了")
-            except Exception as exc:  # noqa: BLE001
-                self._log(f"打开知了失败：{exc}")
         return result
 
     # -- card files ---------------------------------------------------------
 
     def list_files(self) -> list[dict]:
-        return self._run(self._list_files(), timeout=30.0)
+        return self._run_card(self._list_files(), timeout=30.0)
 
     async def _list_files(self) -> list[dict]:
         if not self.client or not self.client.is_connected:
@@ -753,7 +755,7 @@ class CardController:
         return self.delete_card_files([{"sn": sn, "name": name}])
 
     def delete_card_files(self, items: list[dict]) -> list[dict]:
-        return self._run(self._delete_card_files(items), timeout=45.0)
+        return self._run_card(self._delete_card_files(items), timeout=45.0)
 
     async def _delete_card_files(self, items: list[dict]) -> list[dict]:
         if self.state["recording"]:
@@ -778,6 +780,7 @@ class CardController:
             raise RuntimeError("没有选择文件")
         if not self.client or not self.client.is_connected:
             await self._connect(DEFAULT_NAME)
+        requested: list[str] = []
         for sn, name in cleaned:
             try:
                 await self.client.write_gatt_char(
@@ -785,18 +788,25 @@ class CardController:
                     f"*APP#delfile#{sn}#{name}#".encode(),
                     response=False,
                 )
+                requested.append(name)
             except Exception as exc:  # noqa: BLE001
                 self._log(f"删除 {name} 失败：{exc}")
                 break
-            await asyncio.sleep(0.4)
-        self._log(f"已请求批量删除 {len(cleaned)} 个卡上文件")
-        await asyncio.sleep(0.6)
-        return await self._list_files()
+            await asyncio.sleep(0.5)
+        self._log(f"已请求批量删除 {len(requested)} 个卡上文件")
+        await asyncio.sleep(1.0)
+        files = await self._list_files()
+        remaining = {item.get("name") for item in files}
+        if any(name in remaining for name in requested):
+            # 中文说明：卡片可能还没提交完删除，稍等后再核对一次
+            await asyncio.sleep(1.0)
+            files = await self._list_files()
+        return files
 
     # -- card export --------------------------------------------------------
 
     def export_card_files(self, items: list[dict]) -> list[dict]:
-        return self._run(self._export_card_files(items), timeout=300.0)
+        return self._run_card(self._export_card_files(items), timeout=300.0)
 
     async def _export_card_files(self, items: list[dict]) -> list[dict]:
         if self.state["recording"]:
@@ -1217,7 +1227,6 @@ class Handler(BaseHTTPRequestHandler):
             elif path == "/api/record/start":
                 result = CONTROLLER.start_record(
                     virtual=bool(body.get("virtual")),
-                    cicada=bool(body.get("cicada", True)),
                 )
                 self._json({"ok": True, "status": result})
             elif path == "/api/record/stop":
@@ -1252,17 +1261,15 @@ class Handler(BaseHTTPRequestHandler):
                 if not isinstance(items, list):
                     raise RuntimeError("文件列表不正确")
                 exported = CONTROLLER.export_card_files(items)
-                if body.get("cicada", True):
-                    wavs = [
-                        item["wav"] for item in exported if item.get("wav")
-                    ]
-                    for wav in wavs:
-                        try:
-                            subprocess.run(
-                                ["open", "-a", "Cicada", wav], check=False
-                            )
-                        except Exception as exc:  # noqa: BLE001
-                            CONTROLLER._log(f"打开知了失败：{exc}")
+                wavs = [item["wav"] for item in exported if item.get("wav")]
+                if wavs:
+                    try:
+                        subprocess.run(
+                            ["open", "-a", "Cicada", *wavs], check=True
+                        )
+                        CONTROLLER._log(f"已交给知了：{len(wavs)} 个文件")
+                    except Exception as exc:  # noqa: BLE001
+                        CONTROLLER._log(f"打开知了失败：{exc}")
                 self._json({"ok": True, "exported": exported})
             elif path == "/api/open-folder":
                 RECORDINGS.mkdir(parents=True, exist_ok=True)
@@ -1326,6 +1333,8 @@ INDEX_HTML = r"""<!doctype html>
   main{display:flex;flex-direction:column;gap:18px;margin-top:22px}
   .card{background:linear-gradient(180deg,rgba(17,24,33,.92),rgba(11,17,25,.92));border:1px solid var(--line);border-radius:18px;padding:24px;box-shadow:0 16px 46px rgba(0,0,0,.2)}
   .hero{display:grid;grid-template-columns:250px 1fr;gap:30px;align-items:center}
+  .hero-note{grid-column:1/-1;border:1px solid rgba(255,190,90,.38);background:rgba(255,190,90,.08);color:#e8c48a;border-radius:10px;padding:10px 13px;font-size:12.5px;line-height:1.65}
+  .hero-note b{color:#ffcf8a;margin-right:6px}
   .rec-wrap{display:flex;flex-direction:column;align-items:center;gap:10px}
   .record{width:156px;height:156px;border-radius:50%;position:relative;display:grid;place-items:center;border:1px solid var(--line2);background:radial-gradient(circle at 50% 36%,#141e29,#0a1017 70%);transition:.2s;box-shadow:inset 0 0 28px rgba(0,0,0,.5)}
   .record::after{content:"";position:absolute;inset:-9px;border-radius:50%;border:1px solid transparent;transition:.2s}
@@ -1387,6 +1396,11 @@ INDEX_HTML = r"""<!doctype html>
   .toast{position:fixed;left:50%;bottom:28px;transform:translate(-50%,18px);background:#101b25;border:1px solid var(--line2);color:var(--text);padding:10px 16px;border-radius:11px;font-size:13px;box-shadow:0 14px 40px rgba(0,0,0,.4);opacity:0;pointer-events:none;transition:.22s;z-index:9;max-width:80vw}
   .toast.show{opacity:1;transform:translate(-50%,0)}
   .toast.err{border-color:rgba(252,129,129,.5);color:var(--red)}
+  .modal{position:fixed;inset:0;background:rgba(4,9,14,.72);display:none;align-items:center;justify-content:center;z-index:20;padding:20px}
+  .modal.show{display:flex}
+  .modal-box{background:#101b25;border:1px solid var(--line2);border-radius:14px;padding:20px;max-width:440px;width:100%;box-shadow:0 24px 80px rgba(0,0,0,.5)}
+  .modal-box p{white-space:pre-wrap;line-height:1.6;margin:0 0 16px;font-size:13.5px}
+  .modal-actions{display:flex;justify-content:flex-end;gap:8px}
   footer{display:flex;justify-content:space-between;gap:14px;flex-wrap:wrap;color:var(--faint);font-size:11.5px;margin-top:20px;padding-top:16px;border-top:1px solid var(--line);font-family:var(--mono)}
   @media(max-width:860px){.hero{grid-template-columns:1fr}.grid{grid-template-columns:1fr}.record{width:132px;height:132px}.stats{grid-template-columns:1fr 1fr 1fr}}
 </style>
@@ -1414,11 +1428,11 @@ INDEX_HTML = r"""<!doctype html>
           <div class="stat"><b id="levelDb">—</b><span>电平 dBFS</span></div>
         </div>
         <div class="toggles">
-          <label class="toggle"><input type="checkbox" id="cicadaToggle" checked> 自动交给知了</label>
           <label class="toggle"><input type="checkbox" id="virtualToggle"> 实时虚拟麦克风（BlackHole 2ch）</label>
         </div>
-        <p class="hint" id="virtualHint">实时模式下，在知了选择麦克风 <b>BlackHole 2ch</b>，即可边录边转写。</p>
+        <p class="hint" id="virtualHint">实时虚拟麦克风仅供演示；BLE 实时流约 20 秒即断，不能用于会议。</p>
       </div>
+      <div class="hero-note"><b>仅展示</b>上方录音 UI 只负责好看；实际 BLE 实时流约 20 秒就会断开，基本不可用。长录音请用卡片按键，再从下方“卡上录音”导出。</div>
     </section>
 
     <section class="grid">
@@ -1473,6 +1487,15 @@ INDEX_HTML = r"""<!doctype html>
 
   <footer><span>AI NOTE CARD · 本地控制台 · 127.0.0.1</span><span id="footState">BLE → Opus → 知了 / BlackHole</span></footer>
 </div>
+<div class="modal" id="confirmModal">
+  <div class="modal-box">
+    <p id="confirmText"></p>
+    <div class="modal-actions">
+      <button class="btn" id="confirmCancel">取消</button>
+      <button class="btn danger" id="confirmOk">确认</button>
+    </div>
+  </div>
+</div>
 <div class="toast" id="toast"></div>
 
 <script>
@@ -1484,6 +1507,7 @@ for (let i = 0; i < BARS; i++) { const b = document.createElement('i'); barsEl.a
 let history = new Array(BARS).fill(0);
 let state = { connected:false, recording:false };
 let busy = false;
+let cardBusy = false;
 
 function fmtSize(n) {
   if (n > 1e9) return (n/1e9).toFixed(2) + ' GB';
@@ -1509,6 +1533,33 @@ function toast(msg, err) {
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => { el.className = 'toast'; }, 2600);
 }
+
+let confirmResolve = null;
+function uiConfirm(message, okLabel = '确认', danger = true) {
+  if (confirmResolve) return Promise.resolve(false);
+  return new Promise((resolve) => {
+    $('#confirmText').textContent = message;
+    const ok = $('#confirmOk');
+    ok.textContent = okLabel;
+    ok.className = 'btn ' + (danger ? 'danger' : 'primary');
+    $('#confirmModal').classList.add('show');
+    confirmResolve = resolve;
+  });
+}
+function closeConfirm(value) {
+  $('#confirmModal').classList.remove('show');
+  const resolve = confirmResolve;
+  confirmResolve = null;
+  if (resolve) resolve(value);
+}
+$('#confirmOk').addEventListener('click', () => closeConfirm(true));
+$('#confirmCancel').addEventListener('click', () => closeConfirm(false));
+$('#confirmModal').addEventListener('click', (ev) => {
+  if (ev.target === $('#confirmModal')) closeConfirm(false);
+});
+document.addEventListener('keydown', (ev) => {
+  if (ev.key === 'Escape' && $('#confirmModal').classList.contains('show')) closeConfirm(false);
+});
 
 async function api(path, body) {
   const opts = body === undefined ? {} : {
@@ -1564,17 +1615,15 @@ function render(s) {
   if (atBottom) logEl.scrollTop = logEl.scrollHeight;
 
   const virtual = $('#virtualToggle');
-  const cicada = $('#cicadaToggle');
   virtual.disabled = s.recording || busy;
-  cicada.disabled = s.recording || busy || virtual.checked;
   if (virtual.checked) {
     $('#virtualHint').innerHTML = s.recording
-      ? '正在把卡的声音送到 <b>BlackHole 2ch</b>；知了里选这个麦克风即可实时转写。BLE 实时流约 20 秒上限。'
-      : '实时模式下，在知了选择麦克风 <b>BlackHole 2ch</b>，即可边录边转写。BLE 实时流约 20 秒上限。';
+      ? '正在把卡的声音送到 <b>BlackHole 2ch</b>；BLE 实时流约 20 秒就会断开，实际不可用。'
+      : '实时虚拟麦克风仅供演示；BLE 实时流约 20 秒即断，不能用于会议。';
   } else {
-    $('#virtualHint').innerHTML = '短录音会保存 Ogg + 16 kHz WAV，并自动用知了打开。长录音请用卡上按键独立录音，再用知了“导入录音或视频”导入音频文件。';
+    $('#virtualHint').innerHTML = '短录音只保存到本地（Ogg + 16 kHz WAV），不会自动打开知了。长录音请用卡上按键独立录音，再在下方“卡上录音”里导出音频；导出后会自动打开知了转写。';
   }
-  $('#footState').textContent = s.recording ? (s.virtual ? 'LIVE → BlackHole → 知了' : 'LIVE → Ogg → 知了') : 'BLE → Opus → 知了 / BlackHole';
+  $('#footState').textContent = s.recording ? (s.virtual ? 'LIVE → BlackHole → 知了' : 'LIVE → 本地保存') : '卡片录音 → 导出 → 知了';
   if (wasRecording && !s.recording) { setTimeout(loadRecordings, 400); }
 }
 
@@ -1667,6 +1716,7 @@ async function loadCardFiles() {
 
 $('#connectBtn').addEventListener('click', async () => {
   if (busy) return;
+  if (cardBusy) { toast('正在处理卡上操作，请稍候', true); return; }
   busy = true; render(state);
   try {
     if (state.connected) { await api('/api/disconnect', {}); toast('已断开'); }
@@ -1684,8 +1734,7 @@ $('#recordBtn').addEventListener('click', async () => {
       toast('录音已保存');
     } else {
       await api('/api/record/start', {
-        virtual: $('#virtualToggle').checked,
-        cicada: $('#cicadaToggle').checked
+        virtual: $('#virtualToggle').checked
       });
       toast('开始录音');
     }
@@ -1694,25 +1743,42 @@ $('#recordBtn').addEventListener('click', async () => {
 });
 
 $('#virtualToggle').addEventListener('change', () => {
-  if ($('#virtualToggle').checked) { $('#cicadaToggle').checked = false; }
-  else { $('#cicadaToggle').checked = true; }
   render(state);
 });
 
-$('#cardRefresh').addEventListener('click', () => loadCardFiles());
+$('#cardRefresh').addEventListener('click', () => {
+  if (cardBusy) { toast('正在处理上一个卡上操作，请稍候', true); return; }
+  loadCardFiles();
+});
 
 $('#cardBody').addEventListener('click', async (ev) => {
   const btn = ev.target.closest('button[data-card-delete]');
   if (!btn) return;
+  if (cardBusy) { toast('正在处理上一个卡上操作，请稍候', true); return; }
   const name = btn.dataset.name;
-  if (!confirm(`删除卡上文件 ${name}？不可恢复。`)) return;
+  if (!(await uiConfirm(`删除卡上文件 ${name}？不可恢复。`, '删除'))) return;
+  cardBusy = true;
+  btn.disabled = true;
+  btn.textContent = '删除中…';
+  toast(state.connected ? `正在删除 ${name}…` : `录音卡已掉线，正在重连并删除 ${name}…`);
   try {
     const data = await api('/api/card/delete', {
       sn: Number(btn.dataset.sn), name
     });
-    renderCardFiles(data.files || []);
-    toast('已删除');
-  } catch (e) { toast(e.message, true); }
+    const files = data.files || [];
+    renderCardFiles(files);
+    if (files.some(f => f.name === name)) {
+      toast(`删除未生效：${name} 仍在卡上`, true);
+    } else {
+      toast('已删除');
+    }
+  } catch (e) {
+    toast(e.message, true);
+    btn.disabled = false;
+    btn.textContent = '删除';
+  } finally {
+    cardBusy = false;
+  }
 });
 
 $('#cardBody').addEventListener('change', (ev) => {
@@ -1725,17 +1791,32 @@ $('#cardSelectAll').addEventListener('change', (ev) => {
 });
 
 $('#cardBatchDelete').addEventListener('click', async () => {
+  if (cardBusy) { toast('正在处理上一个卡上操作，请稍候', true); return; }
   const checks = [...document.querySelectorAll('.card-check')].filter(c => c.checked);
   if (!checks.length) return;
-  if (!confirm(`批量删除选中的 ${checks.length} 个卡上文件？不可恢复。`)) return;
+  if (!(await uiConfirm(`批量删除选中的 ${checks.length} 个卡上文件？不可恢复。`, '删除'))) return;
+  cardBusy = true;
   $('#cardBatchDelete').disabled = true;
+  $('#cardBatchDelete').textContent = '删除中…';
   const files = checks.map(c => ({sn: Number(c.dataset.sn), name: c.dataset.name}));
+  toast(state.connected ? `正在删除 ${files.length} 个文件…` : `录音卡已掉线，正在重连并删除 ${files.length} 个文件…`);
   try {
     const data = await api('/api/card/delete-batch', {files});
-    renderCardFiles(data.files || []);
-    toast(`已删除 ${checks.length} 个`);
+    const remaining = data.files || [];
+    renderCardFiles(remaining);
+    const names = new Set(remaining.map(f => f.name));
+    const failed = files.filter(f => names.has(f.name));
+    if (failed.length) {
+      toast(`删除未生效：${failed.length} 个文件仍在卡上`, true);
+    } else {
+      toast(`已删除 ${files.length} 个`);
+    }
   } catch (e) { toast(e.message, true); }
-  finally { updateCardSelection(); }
+  finally {
+    cardBusy = false;
+    $('#cardBatchDelete').textContent = '批量删除';
+    updateCardSelection();
+  }
 });
 
 $('#cardExport').addEventListener('click', () => {
@@ -1758,21 +1839,22 @@ $('#cardExport').addEventListener('click', () => {
 });
 
 $('#cardExportAudio').addEventListener('click', async () => {
+  if (cardBusy) { toast('正在处理上一个卡上操作，请稍候', true); return; }
   const checks = [...document.querySelectorAll('.card-check')].filter(c => c.checked);
   if (!checks.length) return;
-  if (!confirm(`导出选中的 ${checks.length} 个卡上录音？\n\n导出会把 Mac 的 Wi-Fi 临时切到录音卡 AP，期间会断网；完成后自动恢复。`)) return;
+  if (!(await uiConfirm(`导出选中的 ${checks.length} 个卡上录音？\n\n导出会把 Mac 的 Wi-Fi 临时切到录音卡 AP，期间会断网；完成后自动恢复，并用知了打开刚导出的文件。`, '导出', false))) return;
+  cardBusy = true;
   const files = checks.map(c => ({
     sn: Number(c.dataset.sn), name: c.dataset.name, size: Number(c.dataset.size)
   }));
-  const toCicada = $('#cicadaToggle').checked;
   $('#cardExportAudio').disabled = true;
   $('#cardSelected').textContent = '正在导出…（Wi-Fi 已切到录音卡）';
   try {
-    const data = await api('/api/card/export', {files, cicada: toCicada});
-    toast(`已导出 ${(data.exported || []).length} 个音频${toCicada ? '，已交给知了' : ''}`);
+    const data = await api('/api/card/export', {files});
+    toast(`已导出 ${(data.exported || []).length} 个音频，已打开知了转写`);
     loadRecordings();
   } catch (e) { toast(e.message, true); }
-  finally { updateCardSelection(); }
+  finally { cardBusy = false; updateCardSelection(); }
 });
 
 $('#folderBtn').addEventListener('click', async () => {
@@ -1785,7 +1867,7 @@ $('#recBody').addEventListener('click', async (ev) => {
   const act = btn.dataset.act, stem = btn.dataset.stem;
   try {
     if (act === 'delete') {
-      if (!confirm('删除这条录音？此操作不可撤销。')) return;
+      if (!(await uiConfirm('删除这条录音？此操作不可撤销。', '删除'))) return;
       await api('/api/delete', {stem});
       toast('已删除');
       loadRecordings();
