@@ -1,143 +1,89 @@
-# AI Note Card Console
+# AI Note Card Console（AI 录音卡控制台）
 
-[English](#ai-note-card-console) · [中文](#中文说明)
+一个本地 macOS Web 控制台，面向使用本文档所述协议的通用 **AI Note** 蓝牙录音卡（实测固件 `1.6.1` / SDK `0.3.0`）。它直接通过 BLE 连卡，浏览和删除卡上录音，通过卡片自带的 Wi-Fi AP 下载 `.raw`，转成 Ogg / 16 kHz WAV，并交给知了（Cicada）转写和总结。不需要官方 App、账号或配对密钥，也不需要刷固件。
 
-A local macOS web console for the generic **AI Note** BLE recording-card family
-(tested on firmware `1.6.1` / SDK `0.3.0`).
-It talks to the card directly over BLE, browses and deletes recordings stored on
-the card, downloads them over the card's own Wi-Fi AP, converts the raw Opus
-audio to Ogg / 16 kHz WAV, and hands the WAVs to Cicada (知了) for transcription
-and summaries. No vendor app, account, or pairing secret is required, and no
-firmware flashing is involved.
+**卡片负责录音，Mac 负责导出和转写。** 卡片的 BLE 实时流大约 20 秒就会被固件断开，所以控制台顶部的录音 UI 只是展示，不是可用的录音器。真正录音请用卡片上的按键，录完再从控制台导出。
 
-**The card records; the Mac exports and transcribes.** The card's BLE live
-stream is cut by its firmware after roughly 20 seconds, so the live recording UI
-at the top of the console is a visual demo, not a usable recorder. Make real
-recordings with the card's own button, then export them from the console.
+本项目是独立的互操作项目，与任何录音卡厂商无关，也未获得其背书或支持。仓库不包含厂商固件、账号、app key 或配对密钥。请只在你自己拥有的设备上使用，并遵守适用的录音和隐私法律。
 
-This is an independent interoperability project. It is **not affiliated with,
-endorsed by, or supported by** any card vendor. No vendor firmware, account, app
-key, or pairing secret is included. Use it only with devices you own, and follow
-the recording and privacy laws that apply to you.
+## 界面截图
 
-## Screenshot
+![AI 录音卡控制台](docs/screenshot.png)
 
-![AI Note Card Console](docs/screenshot.png)
+顶部录音 UI 只是展示；卡片的 BLE 实时流约 20 秒即断。真正录音请用卡片按键，再从下方“卡上录音”表导出。截图中的设备地址和本机录音路径已脱敏。
 
-The top recording UI is a visual demo; the card's BLE live stream is limited to
-roughly 20 seconds. Real recordings are made on the card and exported from the
-card table below. The device address and local recordings path are redacted in
-this screenshot.
+## 功能
 
-## Features
+- 发现广播名以 `AI Note` 开头的卡片（实测固件 `1.6.1` / SDK `0.3.0`）；显示电量、固件 / SDK、原始存储读数、BLE 日志。
+- 卡上录音浏览：文件名、起止时间、时长、大小；全选 / 多选、单条删除、批量删除、导出列表 CSV。
+- 通过卡片 Wi-Fi AP，用 V2 `filect` 协议下载卡上音频；转成 Ogg Opus 和 16 kHz 单声道 WAV。
+- 音频保存到知了导出目录下的 `录音文件/`；知了转写的 Markdown 留在导出目录本身。
+- 卡上导出完成后，自动用 `open -a Cicada` 一次性打开本次导出的所有 WAV，知了随即导入、转写、总结并写 Markdown。
+- 页面内确认弹窗、删除后核对、卡上操作互斥（读取 / 删除 / 导出），避免请求重叠。
+- 本机录音列表：播放、用知了打开、Finder 显示、删除。
+- 短录音和 BlackHole 实时桥仅作演示（见限制）。
+- CLI：`note_card_client.py` 查询设备信息、实时录音。
 
-- Discover cards advertising `AI Note <suffix>` (tested on firmware 1.6.1 /
-  SDK 0.3.0); show battery, firmware / SDK version, raw storage reading, and a
-  BLE log.
-- Card recording browser: name, start/end time, duration, size; select all /
-  multi-select, delete one or many, export the list as CSV.
-- Download card audio over the card's Wi-Fi AP using the V2 `filect` protocol;
-  convert raw Opus packets to Ogg Opus and 16 kHz mono WAV.
-- Save audio into `录音文件/` inside Cicada's export folder; Cicada's Markdown
-  notes stay in the export folder itself.
-- After a card export, open all just-exported WAVs in Cicada automatically
-  (`open -a Cicada`), so Cicada imports, transcribes, summarizes, and writes
-  Markdown without another click.
-- In-page confirmation modal, post-delete verification, and serialized card
-  operations (list / delete / export) to avoid overlapping BLE requests.
-- Local recordings list: play, open in Cicada, reveal in Finder, delete.
-- Demo-only short recording and BlackHole live bridge (see limitations).
-- CLI for device info and live recording (`note_card_client.py`).
+## 工作原理
 
-## How it works
+- **BLE 控制**：明文 ASCII 帧，`*APP#<cmd>#...#` → `*DEV#<cmd>#...#`。不需要 bonding、官方 App 或账号。服务 `06068d0c-6b97-11ef-b864-0240ac120002`，写 `06068d1c-6b97-11ef-b864-0241ac120002`，通知 `06068d2c-6b97-11ef-b864-0242ac120002`。电量使用标准 BLE 服务 `0x180F` / `0x2A19`。
+- **实时音频**：80 字节 Opus 包，48 kHz、2 声道、20 ms 一包，约 32 kbps。固件约 20 秒断开 BLE。
+- **卡上文件**：原始 Opus `.raw`。列表用 `*APP#getlist#` + 分页 `*APP#listreq#`；删除用 `*APP#delfile#<sn>#<name>#`。
+- **Wi-Fi 下载**：卡片开自己的 AP（`*APP#wifi#1#`），Mac 用 CoreWLAN 小工具（`wifi_helper.swift`）加入，然后在 `192.168.4.1:9527` 上走 TCP `filecmd#1` + `filect` V2。完成后恢复 Mac 原 Wi-Fi，并关闭卡片 AP。
+- **交给知了**：导出的 WAV 用 `open -a Cicada` 一次性打开；知了导入后把 Markdown 写到它配置的导出目录。
 
-- **BLE control**: plain ASCII frames, `*APP#<cmd>#...#` → `*DEV#<cmd>#...#`.
-  No bonding, vendor app, or account is needed. Service
-  `06068d0c-6b97-11ef-b864-0240ac120002`, write
-  `06068d1c-6b97-11ef-b864-0241ac120002`, notify
-  `06068d2c-6b97-11ef-b864-0242ac120002`. Battery uses the standard BLE
-  service `0x180F` / `0x2A19`.
-- **Live audio**: 80-byte Opus packets, 48 kHz, 2 channels, 20 ms per packet,
-  about 32 kbps. The firmware drops the BLE link after roughly 20 seconds.
-- **On-card files**: raw Opus `.raw` files. The list is fetched with
-  `*APP#getlist#` plus paginated `*APP#listreq#`; deletion is
-  `*APP#delfile#<sn>#<name>#`.
-- **Wi-Fi download**: the card starts its own AP (`*APP#wifi#1#`), the Mac joins
-  it with a small CoreWLAN helper (`wifi_helper.swift`), then speaks TCP
-  `filecmd#1` + `filect` V2 on `192.168.4.1:9527`. The Mac's previous Wi-Fi is
-  restored and the card AP is turned off afterwards.
-- **Cicada hand-off**: exported WAVs are opened with `open -a Cicada` in one
-  batch; Cicada imports them and writes Markdown to its configured export
-  folder.
+协议细节见 [PROTOCOL.md](PROTOCOL.md)。
 
-See [PROTOCOL.md](PROTOCOL.md) for the command list, file-list JSON, Opus
-stream format, and the Wi-Fi `filect` exchange.
+## 实测硬件
 
-## Tested hardware
+在通用 **AI Note** 卡上实测（广播名 `AI Note <后缀>`）：
 
-Tested on a generic **AI Note** card advertising `AI Note <suffix>`:
+- 固件 `1.6.1` / SDK `0.3.0`。
+- BLE 控制、实时 Opus 流已验证。
+- 卡上 `.raw` 文件、Wi-Fi AP、`filect` 下载、删除已验证。
+- 同一硬件家族会以不同品牌销售；这个白牌型号没有公开规格书或拆解资料。
 
-- Firmware `1.6.1` / SDK `0.3.0`.
-- BLE control and live Opus stream verified.
-- On-card `.raw` files, Wi-Fi AP, `filect` download, and deletion verified.
-- The same hardware family is sold under different brands. There is no public
-  spec sheet or teardown for this white-label unit.
+协议**不暴露**：主控 SoC、RAM、Flash 型号、麦克风数量、电池容量（mAh）、蓝牙版本 / PHY。`*APP#mem#` 返回两个原始整数，单位和含义没有文档、也未确认，不要拿它判断剩余空间。
 
-What the protocol does **not** expose: main SoC, RAM, flash model, microphone
-count, battery capacity (mAh), or Bluetooth version/PHY. The `*APP#mem#`
-response returns two raw integers; their unit and semantics are undocumented and
-were not confirmed, so do not treat them as a reliable free-space gauge.
+卡片固件把单次 BLE 会话限制在约 20 秒。厂商手机 App 也是“分段录音 + 合并分段”；长录音本来就该在卡片上完成。
 
-The card's own firmware limits a BLE session to roughly 20 seconds. The vendor
-phone app also uses segmented recording and merges the segments; long recording
-is meant to happen on the card itself.
+### 与其他型号的兼容性
 
-### Compatibility with other units
+只实测过一台：广播名 `AI Note <后缀>`，固件 `1.6.1` / SDK `0.3.0`。`AI Note` 名称和 NvEasy BLE SDK 说明它们可能是同一个 OEM 家族，但白牌品牌可以改固件、GATT UUID、鉴权、音频封装和文件传输命令。外观相同不代表协议相同。
 
-Only one unit has been tested: an AI Note card advertising `AI Note <suffix>`,
-firmware `1.6.1` / SDK `0.3.0`. The `AI Note` name and NvEasy BLE SDK suggest a
-shared OEM family, but white-label brands can change firmware, GATT UUIDs,
-authentication, audio framing, and file-transfer commands. Looking identical is
-not proof of compatibility.
-
-Before relying on another unit, run:
+换另一张卡之前，先运行：
 
 ```bash
 .venv/bin/python note_card_client.py --info --name "AI Note"
 ```
 
-and check:
+并检查：
 
-- the BLE name starts with `AI Note`;
-- the private service / write / notify UUIDs match the ones above (use a BLE
-  scanner such as LightBlue or nRF Connect);
-- `*APP#version#`, `battery`, `mem`, and `getlist` return `*DEV#...` replies;
-- `*APP#record#1#0#0#` produces `*DEV#stream#` packets with 80-byte Opus frames;
-- the card's Wi-Fi AP is `192.168.4.1:9527` and `filecmd#1` / `filect` works.
+- BLE 广播名以 `AI Note` 开头；
+- 私有服务 / 写 / 通知 UUID 与上面一致（可用 LightBlue、nRF Connect 等 BLE 扫描工具比对）；
+- `*APP#version#`、`battery`、`mem`、`getlist` 都能返回 `*DEV#...`；
+- `*APP#record#1#0#0#` 能产生 `*DEV#stream#` 包，且是 80 字节 Opus；
+- 卡片 Wi-Fi AP 是 `192.168.4.1:9527`，`filecmd#1` / `filect` 可用。
 
-If any layer differs, the console needs a device profile; it is not a universal
-tool for every white-label recorder.
+任何一层不匹配，就需要给控制台加 device profile；它不是所有白牌录音卡的通用工具。
 
-## Requirements
+## 环境要求
 
-- macOS 14 or newer (tested on macOS 27.3)
-- Python 3.11+ (tested with 3.15)
-- `ffmpeg` and `libopus`:
+- macOS 14 或更高（在 macOS 27.3 实测）
+- Python 3.11+（在 3.15 实测）
+- `ffmpeg` 和 `libopus`：
 
   ```bash
   brew install ffmpeg opus
   ```
 
-- Xcode Command Line Tools (`swiftc`) for the Wi-Fi join helper
-- Optional: [BlackHole 2ch](https://existential.audio/blackhole/) for the live
-  bridge
-- Optional: Cicada (知了) for transcription and summaries (a separate app; this
-  project only calls `open -a Cicada`)
+- Xcode Command Line Tools（`swiftc`），用于 Wi-Fi 加入助手
+- 可选：[BlackHole 2ch](https://existential.audio/blackhole/)，用于实时桥
+- 可选：知了（Cicada），用于转写和总结（独立 App；本项目只调用 `open -a Cicada`）
 
-Allow Bluetooth access when macOS asks (System Settings → Privacy & Security →
-Bluetooth).
+首次运行时允许 macOS 的蓝牙权限（系统设置 → 隐私与安全性 → 蓝牙）。
 
-## Install and run
+## 安装与运行
 
 ```bash
 git clone https://github.com/aiist007/ai-note-card-console.git
@@ -147,144 +93,75 @@ python3 -m venv .venv
 .venv/bin/python note_card_ui.py
 ```
 
-Open <http://127.0.0.1:8765>. You can also run the launcher:
+打开 <http://127.0.0.1:8765>。也可以运行启动脚本：
 
 ```bash
 chmod +x note-card-console.command
 ./note-card-console.command
 ```
 
-If the card is currently held by the vendor phone app, disconnect it there or
-turn off the phone's Bluetooth; the card stops advertising while the phone holds
-it. Keep the Mac awake during long exports (`caffeinate -dimsu` helps).
+如果卡片正被厂商手机 App 占用，先在 App 里断开，或关掉手机蓝牙；手机占着时卡片不会广播。长时间导出建议让 Mac 保持唤醒（可以用 `caffeinate -dimsu`）。
 
-## Usage
+## 使用流程
 
-1. Click **连接录音卡** (connect) and then **刷新卡上列表** (refresh list).
-2. Tick one or more card recordings and click **导出音频** (export audio).
-3. Confirm in the in-page dialog. The Mac briefly joins the card's Wi-Fi AP, so
-   internet access is unavailable during the export.
-4. The app downloads the `.raw` files, writes Ogg + 16 kHz WAV into
-   `录音文件/`, restores Wi-Fi, and opens the new WAVs in Cicada.
-5. Cicada imports, transcribes, and summarizes them, and writes Markdown into
-   its export folder.
-6. To delete, use the row **删除** button or select several rows and use
-   **批量删除**. The app re-reads the card list afterwards and warns if a file
-   is still present.
+1. 点“连接录音卡”，再点“刷新卡上列表”。
+2. 勾选一条或多条卡上录音，点“导出音频”。
+3. 在页面内确认。导出期间 Mac 会短暂加入卡片 Wi-Fi AP，无法上网。
+4. 程序下载 `.raw`，把 Ogg + 16 kHz WAV 写到 `录音文件/`，恢复 Wi-Fi，并在知了里打开本次导出的所有 WAV。
+5. 知了导入、转写、总结，并把 Markdown 写到它的导出目录。
+6. 删除：用行尾“删除”，或勾选多条后“批量删除”。程序会重新读取卡上列表核对，文件还在会提示“删除未生效”。
 
-## Where files go
+## 文件放在哪里
 
 ```text
-$(defaults read com.wquguru.cicada exportFolder)/录音文件   # audio
-$(defaults read com.wquguru.cicada exportFolder)            # Cicada Markdown
+$(defaults read com.wquguru.cicada exportFolder)/录音文件   # 音频
+$(defaults read com.wquguru.cicada exportFolder)            # 知了 Markdown
 ```
 
-If Cicada's export folder is not configured, the app falls back to
-`recordings/` next to its own files. The recordings list only shows audio files
-whose names start with `note-` or `card-`; Markdown notes are left alone.
+如果没配置知了导出目录，回退到程序目录下的 `recordings/`。本机录音列表只显示文件名以 `note-` 或 `card-` 开头的音频，Markdown 不会被列出或改动。
 
-## Card Wi-Fi export
+## 卡片 Wi-Fi 导出
 
-1. The console asks the card to start its AP (`*APP#wifi#1#`) and reads the
-   SSID/password from the BLE response.
-2. `wifi_helper.swift` joins that AP with CoreWLAN and waits for `192.168.4.x`.
-3. It opens TCP `192.168.4.1:9527`, sends `filecmd#1` (READY), then
-   `*APP#filect#0#<sn>#1#0#0#`.
-4. It concatenates the `*DEV#filect#...` data frames until the file is complete.
-5. The raw Opus packets become Ogg + 16 kHz mono WAV; the Mac's Wi-Fi is
-   restored and the card AP is turned off (`*APP#wifi#0#`).
+1. 控制台让卡片开 AP（`*APP#wifi#1#`），从 BLE 响应里读 SSID / 密码。
+2. `wifi_helper.swift` 用 CoreWLAN 加入该 AP，等待 `192.168.4.x`。
+3. 连接 TCP `192.168.4.1:9527`，发 `filecmd#1`（READY），再发 `*APP#filect#0#<sn>#1#0#0#`。
+4. 拼接 `*DEV#filect#...` 数据帧，直到文件完整。
+5. 原始 Opus 包转成 Ogg + 16 kHz 单声道 WAV；恢复 Mac 原 Wi-Fi，并关闭卡片 AP（`*APP#wifi#0#`）。
 
-If an export fails while the card AP is on and the card's BLE disappears, wait
-for the AP to time out or power-cycle the card.
+如果导出失败时卡片 AP 还开着、BLE 又消失了，等 AP 超时或给卡片断电重启。
 
-## Limitations and safety
+## 限制与安全
 
-- The BLE link is dropped by the card after roughly 20 seconds. The live
-  recording UI and BlackHole bridge are demo-only; do not use them for meetings.
-- Wi-Fi export temporarily disconnects the Mac from its normal network. The UI
-  itself stays reachable on `127.0.0.1`.
-- `filect` / `filecmd` behaviour is firmware-specific. Tested on firmware
-  1.6.1 / SDK 0.3.0.
-- The card is not a USB mass-storage device and not a CoreAudio input; Finder
-  cannot browse it. All access goes through BLE and the card's Wi-Fi AP.
-- The microphone gain is low; speak close to the card for better transcription.
-- Deleting card files may not immediately change the raw `mem` reading. Do not
-  treat that reading as a free-space gauge.
-- **Never send `*APP#format#`, `*APP#ota#`, or `*APP#upgrade#`.** They are not
-  implemented here and can brick the card.
+- 卡片约 20 秒就会断开 BLE。顶部录音 UI 和 BlackHole 实时桥仅作演示，不要用于会议。
+- Wi-Fi 导出期间 Mac 会临时断网；页面在 `127.0.0.1` 上，本身不受影响。
+- `filect` / `filecmd` 行为跟固件有关；只在 `1.6.1` / SDK `0.3.0` 上验证过。
+- 卡片不是 USB 大容量存储，也不是 CoreAudio 输入设备；Finder 看不到它，所有访问都通过 BLE 和卡片 Wi-Fi AP。
+- 卡片麦克风增益偏低；录音时尽量靠近卡片，转写效果会更好。
+- 删除卡上文件后，`mem` 原始读数可能不会立即变化；不要拿它判断剩余空间。
+- **不要发送 `*APP#format#`、`*APP#ota#`、`*APP#upgrade#`。** 本项目没有实现这些命令，误发可能导致卡片变砖。
 
-## Troubleshooting
+## 排障
 
-- **Card not found**: the vendor phone app is probably holding the BLE link.
-  Disconnect it there, turn off the phone's Bluetooth, or move the card closer.
-- **`No route to host` / AP not found**: retry the export. If the card AP is
-  stuck and BLE is gone, power-cycle the card and try again.
-- **Cicada does not open**: verify `open -a Cicada /path/to/file.wav` works and
-  that Cicada is installed.
-- **Clicks do nothing**: hard-refresh the page (Cmd+Shift+R). The console uses an
-  in-page confirmation modal instead of native `confirm()`, which browsers can
-  silently suppress after repeated dialogs.
-- **Port already in use**: run `note_card_ui.py --port 8766`.
+- **找不到卡片**：多半是厂商手机 App 占着 BLE。先在 App 里断开、关掉手机蓝牙，或把卡片靠近 Mac。
+- **`No route to host` / AP not found**：重试导出。如果卡片 AP 卡住且 BLE 消失，给卡片断电重启再试。
+- **知了没有打开**：确认 `open -a Cicada /path/to/file.wav` 可用，且已安装知了。
+- **点击没反应**：强制刷新页面（Cmd+Shift+R）。控制台用页面内确认弹窗，不用浏览器原生 `confirm()`，因为浏览器可能静默拦截原生弹窗。
+- **端口被占用**：运行 `note_card_ui.py --port 8766`。
 
-## CLI
+## 命令行（CLI）
 
 ```bash
-# Device information
+# 查询设备信息
 .venv/bin/python note_card_client.py --info
 
-# Live recording (demo-only; the card drops the link after ~20 s)
+# 实时录音（仅演示；卡片约 20 秒断连）
 .venv/bin/python note_card_client.py --record 10 --out memo.opus --wav
 ```
 
-## 中文说明
+## 协议
 
-这是一个 macOS 本地 Web 控制台，用来直连通用 **AI Note** 蓝牙录音卡：连卡、
-查看/删除卡上录音、通过卡片 Wi-Fi 下载 `.raw`、转成 Ogg/16 kHz WAV，并交给
-知了（Cicada）转写和总结。不需要官方 App、账号或配对密钥，也不需要刷固件。
+BLE 命令、文件列表 JSON、Opus 流格式和 Wi-Fi `filect` 细节见 [PROTOCOL.md](PROTOCOL.md)。
 
-**重要限制：顶部录音 UI 只是展示。** 卡片固件大约 20 秒就会断开 BLE 连接，
-实时录音和 BlackHole 实时桥都不可用于长会议。正确用法是：用卡片上的按键独立
-录音，再在控制台里选中录音点“导出音频”。
+## 许可证
 
-**兼容性：只验证过一台 AI Note 卡（固件 1.6.1 / SDK 0.3.0）。** 同类公版卡
-即使外观相同，也可能使用不同固件、GATT UUID、鉴权、音频封装或文件传输命令。
-换卡前先用 `note_card_client.py --info --name "AI Note"` 验证 version、getlist、
-record，并用 BLE 扫描工具比对 service UUID；任何一层不匹配就需要适配，不能
-直接认为通用。
-
-**安装运行**
-
-```bash
-brew install ffmpeg opus
-python3 -m venv .venv
-.venv/bin/pip install -r requirements.txt
-.venv/bin/python note_card_ui.py
-```
-
-打开 <http://127.0.0.1:8765>，允许 macOS 的蓝牙权限。卡被手机 App 占用时
-Mac 扫不到，需要先在手机 App 里断开，或临时关掉手机蓝牙。
-
-**导出目录**
-
-- 音频：`知了导出目录/录音文件/`（`defaults read com.wquguru.cicada exportFolder`）
-- 知了转写的 Markdown：知了导出目录本身（`Cicada/`）
-- 未配置知了目录时，回退到程序目录下的 `recordings/`
-
-**使用流程**
-
-1. 连接录音卡 → 刷新卡上列表。
-2. 勾选录音 → 导出音频 → 在页面内确认。
-3. 导出期间 Mac 会临时切到卡片 Wi-Fi，短暂断网；完成后自动恢复。
-4. 音频落到 `Cicada/录音文件/`，并自动用知了打开本次导出的所有 WAV。
-5. 删除支持单条和批量；删除后程序会重新读取列表核对，没删掉会提示“删除未生效”。
-
-**注意**
-
-- 导出时断网是正常的，页面在 `127.0.0.1` 上不受影响。
-- 不要把 `format` / `ota` / `upgrade` 命令发给卡片。
-- 卡的麦克风增益偏低，录音时尽量靠近卡片。
-- 卡上 `mem` 读数含义未确认，不要拿它判断剩余空间。
-
-## License
-
-MIT. See [LICENSE](LICENSE).
+MIT，见 [LICENSE](LICENSE)。
