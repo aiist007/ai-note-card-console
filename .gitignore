@@ -1,0 +1,12 @@
+.venv/
+__pycache__/
+*.py[cod]
+.DS_Store
+*.log
+*.opus
+*.wav
+*.m4a
+recordings/
+cicada-exports/
+card_wifi.json
+note-card-wifi-*.json

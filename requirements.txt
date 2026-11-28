@@ -1,0 +1,3 @@
+bleak>=0.22
+opuslib>=3.0
+sounddevice>=0.5
